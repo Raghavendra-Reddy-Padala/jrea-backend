@@ -1,0 +1,11 @@
+node_modules/
+dist/
+build/
+.env
+.env.local
+service-account.json
+*.log
+.DS_Store
+coverage/
+
+.env.example

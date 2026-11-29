@@ -1,0 +1,50 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    
+    // Helper function
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+    
+    function isTenantOwner(tenantId) {
+      return isAuthenticated() && (
+        resource.data.tenantId == tenantId ||
+        request.resource.data.tenantId == tenantId
+      );
+    }
+
+    // Tenants collection: users can only read their own tenant doc
+    match /tenants/{tenantId} {
+      allow read: if isAuthenticated() && resource.data.ownerUid == request.auth.uid;
+      allow write: if false; // Only backend admin SDK writes tenants
+    }
+
+    // Rules collection: tenants can read/write their own rules
+    match /rules/{ruleId} {
+      allow read: if isAuthenticated() && resource.data.tenantId == request.auth.token.tenantId;
+      allow create: if isAuthenticated();
+      allow update, delete: if isAuthenticated() && resource.data.tenantId == request.auth.token.tenantId;
+    }
+
+    // Leads collection: tenants can only read their own leads
+    match /leads/{leadId} {
+      allow read: if isAuthenticated() && resource.data.tenantId == request.auth.token.tenantId;
+      allow write: if false; // Only backend worker updates leads
+    }
+
+    // igAccounts: CRITICAL - NO DIRECT CLIENT READS/WRITES
+    // Only backend Node.js server via Firebase Admin SDK can access tokens
+    match /igAccounts/{accountId} {
+      allow read, write: if false;
+    }
+
+    // Deduplication & Error logs: Backend only
+    match /processedComments/{commentId} {
+      allow read, write: if false;
+    }
+    match /errorLogs/{logId} {
+      allow read, write: if false;
+    }
+  }
+}
