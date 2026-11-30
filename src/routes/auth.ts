@@ -20,7 +20,7 @@ function getFrontendUrl(req: Request): string {
   if (host.includes('localhost') || host.includes('127.0.0.1')) {
     return process.env.FRONTEND_DEV_URL || 'http://localhost:5173';
   }
-  return (process.env.FRONTEND_URL || 'https://jreaautomationn.globalmeridiantutors.com').replace(/\/$/, '');
+  return (process.env.FRONTEND_URL || 'https://jreaautomation.vercel.app').replace(/\/$/, '');
 }
 
 /**

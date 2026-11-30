@@ -1,7 +1,7 @@
 import { Router, Request, Response, NextFunction } from 'express';
 import admin from 'firebase-admin';
 import { db } from '../config/firebase';
-import { FirestoreService, Tenant, AutomationRule } from '../services/firestore';
+import { FirestoreService, Tenant, AutomationRule, Lead } from '../services/firestore';
 import { MetaGraphService } from '../services/metaGraph';
 import { encryptToken, decryptToken } from '../utils/crypto';
 
@@ -398,6 +398,149 @@ apiRouter.get('/leads', async (req: AuthRequest, res: Response) => {
   } catch (err: any) {
     console.error('Error fetching leads:', err.message);
     return res.status(500).json({ error: 'Failed to fetch leads', details: err.message });
+  }
+});
+
+/**
+ * POST /api/leads/:id/send-pdf
+ * Manually force-deliver the PDF (and WhatsApp invite) directly to a lead from dashboard.
+ */
+apiRouter.post('/leads/:id/send-pdf', async (req: AuthRequest, res: Response) => {
+  const leadId = req.params.id;
+
+  try {
+    const leadRef = db.collection('leads').doc(leadId);
+    const leadSnap = await leadRef.get();
+
+    if (!leadSnap.exists) {
+      return res.status(404).json({ error: 'Lead not found' });
+    }
+
+    const lead = { id: leadSnap.id, ...leadSnap.data() } as Lead;
+
+    // Get the rule
+    const rule = await FirestoreService.getRule(lead.ruleId);
+    if (!rule) {
+      return res.status(404).json({ error: 'Associated rule not found for this lead' });
+    }
+
+    // Get the connected IG account
+    let account = await FirestoreService.getIgAccountByTenant(lead.tenantId);
+    if (!account || !account.encryptedToken) {
+      const snap = await db.collection('igAccounts').where('status', '==', 'connected').limit(1).get();
+      if (!snap.empty) {
+        account = { igUserId: snap.docs[0].id, ...snap.docs[0].data() } as any;
+      }
+    }
+
+    if (!account || !account.encryptedToken) {
+      return res.status(400).json({ error: 'Instagram account not connected or missing token' });
+    }
+
+    const accessToken = decryptToken(account.encryptedToken);
+
+    // 1. Deliver PDF Button Card
+    const step3Buttons: Array<{ type: 'web_url' | 'postback'; title: string; url?: string; payload?: string }> = [];
+    if (rule.step3.driveLink) {
+      step3Buttons.push({
+        type: 'web_url',
+        title: 'Download PDF 📥',
+        url: rule.step3.driveLink,
+      });
+    }
+
+    const pdfText = rule.step3.text || "You're all set! Here is your download link for the PDF guide. All the best for your future! 🚀";
+
+    let sent = false;
+    let errorDetail = '';
+
+    // Attempt direct DM via IG Scoped User ID
+    if (lead.igScopedUserId) {
+      try {
+        await MetaGraphService.sendButtonsMessage(
+          account.igUserId,
+          lead.igScopedUserId,
+          pdfText,
+          step3Buttons,
+          accessToken
+        );
+        sent = true;
+      } catch (dmErr: any) {
+        console.warn('[Manual Send PDF] Direct DM failed, attempting comment private reply fallback:', dmErr?.response?.data || dmErr.message);
+        errorDetail = dmErr?.response?.data?.error?.message || dmErr.message;
+      }
+    }
+
+    // Fallback: Try private reply with comment_id
+    if (!sent && lead.commentId) {
+      try {
+        const axios = require('axios');
+        await axios.post(
+          `https://graph.facebook.com/v21.0/${account.igUserId}/messages`,
+          {
+            recipient: { comment_id: lead.commentId },
+            message: {
+              attachment: {
+                type: 'template',
+                payload: {
+                  template_type: 'button',
+                  text: pdfText,
+                  buttons: step3Buttons.map(b => ({
+                    type: 'web_url',
+                    url: b.url,
+                    title: b.title.slice(0, 20),
+                  })),
+                },
+              },
+            },
+          },
+          { params: { access_token: accessToken } }
+        );
+        sent = true;
+      } catch (crErr: any) {
+        console.error('[Manual Send PDF] Comment private reply failed:', crErr?.response?.data || crErr.message);
+        errorDetail = crErr?.response?.data?.error?.message || crErr.message;
+      }
+    }
+
+    if (!sent) {
+      return res.status(400).json({
+        error: 'Failed to deliver PDF via Meta Graph API',
+        details: errorDetail || 'Comment reply window expired (>7 days) or user has message privacy restrictions',
+      });
+    }
+
+    // Send WhatsApp community invite right after if configured
+    if (rule.step2.whatsappLink && lead.igScopedUserId) {
+      setTimeout(async () => {
+        try {
+          const waInviteText = rule.step2.text || "🎉 Please join our VIP WhatsApp Community for more free study material, model question papers, previous year papers, and exam updates!";
+          await MetaGraphService.sendButtonsMessage(
+            account.igUserId,
+            lead.igScopedUserId,
+            waInviteText,
+            [{ type: 'web_url', title: 'Join WhatsApp Group 🚀', url: rule.step2.whatsappLink }],
+            accessToken
+          );
+        } catch (_waErr) {}
+      }, 1200);
+    }
+
+    // Update lead stage in Firestore
+    await leadRef.update({
+      stage: 'completed',
+      'timestamps.completedAt': admin.firestore.FieldValue.serverTimestamp(),
+    });
+
+    await FirestoreService.incrementRuleCounter(lead.ruleId, 'pdfsSent');
+
+    return res.json({
+      success: true,
+      message: `PDF delivered successfully to @${lead.username || 'user'}!`,
+    });
+  } catch (err: any) {
+    console.error('Manual Send PDF Error:', err);
+    return res.status(500).json({ error: 'Internal server error while sending PDF', details: err.message });
   }
 });
 

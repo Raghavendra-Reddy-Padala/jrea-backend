@@ -220,41 +220,69 @@ export const buttonWorker = new Worker(
         : `https://www.instagram.com/`;
 
       if (isFollowing) {
-        // User follows! Send Step 2 with clean button boxes
-        const nextPayload = JSON.stringify({ ruleId, step: 'whatsapp_joined' });
-        console.log(`[Button Worker] Sending Step 2 (WhatsApp link button) to ${senderId}...`);
+        console.log(`[Button Worker] Follow confirmed for ${senderId}! Delivering PDF immediately...`);
 
-        const step2Buttons: Array<{ type: 'web_url' | 'postback'; title: string; url?: string; payload?: string }> = [];
-        if (rule.step2.whatsappLink) {
-          step2Buttons.push({
+        // 1. Deliver Step 3: Google Drive PDF Download Button Card
+        const step3Buttons: Array<{ type: 'web_url' | 'postback'; title: string; url?: string; payload?: string }> = [];
+        if (rule.step3.driveLink) {
+          step3Buttons.push({
             type: 'web_url',
-            title: 'Join WhatsApp Group',
-            url: rule.step2.whatsappLink,
+            title: 'Download PDF 📥',
+            url: rule.step3.driveLink,
           });
         }
-        step2Buttons.push({
-          type: 'postback',
-          title: rule.step2.buttonLabel || "I've joined ✅",
-          payload: nextPayload,
-        });
+
+        const pdfMessageText = rule.step3.text || "You're all set! Here is your download link for the PDF guide. All the best for your future! 🚀";
 
         await MetaGraphService.sendButtonsMessage(
           account.igUserId,
           senderId,
-          rule.step2.text,
-          step2Buttons,
+          pdfMessageText,
+          step3Buttons,
           accessToken
         );
+        console.log(`[Button Worker] Step 3 PDF delivered successfully to ${senderId}!`);
 
+        // 2. Deliver WhatsApp Community Invite Button Card (Soft Upsell, 1 button)
+        if (rule.step2.whatsappLink) {
+          await new Promise(r => setTimeout(r, 1200));
+
+          const waInviteText = rule.step2.text || "🎉 Please join our VIP WhatsApp Community for more free study material, model question papers, previous year papers, and exam updates!";
+          const waButtons: Array<{ type: 'web_url' | 'postback'; title: string; url?: string; payload?: string }> = [
+            {
+              type: 'web_url',
+              title: 'Join WhatsApp Group 🚀',
+              url: rule.step2.whatsappLink,
+            },
+          ];
+
+          try {
+            await MetaGraphService.sendButtonsMessage(
+              account.igUserId,
+              senderId,
+              waInviteText,
+              waButtons,
+              accessToken
+            );
+            console.log(`[Button Worker] WhatsApp invite card sent to ${senderId}!`);
+          } catch (waErr: any) {
+            console.warn(`[Button Worker] WhatsApp invite warning:`, waErr?.response?.data || waErr.message);
+          }
+        }
+
+        // 3. Mark Lead as Completed
         if (lead && lead.id) {
-          lead.stage = 'whatsapp_sent';
+          lead.stage = 'completed';
           lead.timestamps.followConfirmedAt = admin.firestore.FieldValue.serverTimestamp();
           lead.timestamps.whatsappSentAt = admin.firestore.FieldValue.serverTimestamp();
+          lead.timestamps.completedAt = admin.firestore.FieldValue.serverTimestamp();
           await FirestoreService.saveLead(lead);
         }
 
         await FirestoreService.incrementRuleCounter(ruleId, 'followersConfirmed');
-        console.log(`[Button Worker] Step 2 sent successfully to ${senderId}!`);
+        await FirestoreService.incrementRuleCounter(ruleId, 'pdfsSent');
+        await FirestoreService.incrementRuleCounter(ruleId, 'groupsJoined');
+        console.log(`[Button Worker] Full funnel completed for ${senderId}!`);
       } else {
         // User does not follow yet! Send polite reminder with Visit Profile button
         const currentAttempts = (lead?.followAttempts || 0) + 1;
@@ -444,54 +472,8 @@ async function syncActiveConversations() {
           continue;
         }
 
-        // User IS following! Advance to Step 2 with clean button boxes
-        const nextPayload = JSON.stringify({ ruleId: lead.ruleId, step: 'whatsapp_joined' });
-
+        // User IS following! Deliver PDF Download Card immediately!
         try {
-          const step2Buttons: Array<{ type: 'web_url' | 'postback'; title: string; url?: string; payload?: string }> = [];
-          if (rule.step2.whatsappLink) {
-            step2Buttons.push({
-              type: 'web_url',
-              title: 'Join WhatsApp Group',
-              url: rule.step2.whatsappLink,
-            });
-          }
-          step2Buttons.push({
-            type: 'postback',
-            title: rule.step2.buttonLabel || "I've joined ✅",
-            payload: nextPayload,
-          });
-
-          await MetaGraphService.sendButtonsMessage(
-            account.igUserId,
-            lead.igScopedUserId,
-            rule.step2.text,
-            step2Buttons,
-            accessToken
-          );
-
-          await doc.ref.update({
-            stage: 'whatsapp_sent',
-            'timestamps.followConfirmedAt': admin.firestore.FieldValue.serverTimestamp(),
-            'timestamps.whatsappSentAt': admin.firestore.FieldValue.serverTimestamp(),
-          });
-
-          await FirestoreService.incrementRuleCounter(lead.ruleId, 'followersConfirmed');
-          console.log(`[AutoSync] Follow confirmed! Step 2 sent to @${lead.username || lead.igScopedUserId}!`);
-        } catch (err: any) {
-          console.error(`[AutoSync] Failed to send Step 2:`, err?.response?.data || err.message);
-        }
-      }
-
-      // Handle Step 2 -> Step 3 (WhatsApp -> PDF Delivery)
-      else if (lead.stage === 'whatsapp_sent') {
-        const msgTime = new Date(latestMsg.created_time).getTime();
-        const sentTime = lead.timestamps?.whatsappSentAt ? (lead.timestamps.whatsappSentAt as any)._seconds * 1000 : 0;
-
-        // If user sent a message after WhatsApp link was delivered
-        if (msgTime > sentTime + 2000) {
-          console.log(`[AutoSync] Detected WhatsApp confirmation from @${lead.username || lead.igScopedUserId}`);
-
           const step3Buttons: Array<{ type: 'web_url' | 'postback'; title: string; url?: string; payload?: string }> = [];
           if (rule.step3.driveLink) {
             step3Buttons.push({
@@ -501,26 +483,78 @@ async function syncActiveConversations() {
             });
           }
 
-          try {
-            await MetaGraphService.sendButtonsMessage(
-              account.igUserId,
-              lead.igScopedUserId,
-              rule.step3.text,
-              step3Buttons,
-              accessToken
-            );
+          const pdfMessageText = rule.step3.text || "You're all set! Here is your download link for the PDF guide. All the best for your future! 🚀";
 
-            await doc.ref.update({
-              stage: 'completed',
-              'timestamps.completedAt': admin.firestore.FieldValue.serverTimestamp(),
-            });
+          await MetaGraphService.sendButtonsMessage(
+            account.igUserId,
+            lead.igScopedUserId,
+            pdfMessageText,
+            step3Buttons,
+            accessToken
+          );
+          console.log(`[AutoSync] Step 3 PDF delivered to @${lead.username || lead.igScopedUserId}!`);
 
-            await FirestoreService.incrementRuleCounter(lead.ruleId, 'groupsJoined');
-            await FirestoreService.incrementRuleCounter(lead.ruleId, 'pdfsSent');
-            console.log(`[AutoSync] Step 3 PDF button delivered to @${lead.username || lead.igScopedUserId}!`);
-          } catch (err: any) {
-            console.error(`[AutoSync] Failed to deliver Step 3:`, err?.response?.data || err.message);
+          // Send WhatsApp invite right after (1.2s delay, soft upsell)
+          if (rule.step2.whatsappLink) {
+            await new Promise(r => setTimeout(r, 1200));
+            const waInviteText = rule.step2.text || "🎉 Please join our VIP WhatsApp Community for more free study material, model question papers, previous year papers, and exam updates!";
+            try {
+              await MetaGraphService.sendButtonsMessage(
+                account.igUserId,
+                lead.igScopedUserId,
+                waInviteText,
+                [{ type: 'web_url', title: 'Join WhatsApp Group 🚀', url: rule.step2.whatsappLink }],
+                accessToken
+              );
+            } catch (_waErr) {}
           }
+
+          await doc.ref.update({
+            stage: 'completed',
+            'timestamps.followConfirmedAt': admin.firestore.FieldValue.serverTimestamp(),
+            'timestamps.whatsappSentAt': admin.firestore.FieldValue.serverTimestamp(),
+            'timestamps.completedAt': admin.firestore.FieldValue.serverTimestamp(),
+          });
+
+          await FirestoreService.incrementRuleCounter(lead.ruleId, 'followersConfirmed');
+          await FirestoreService.incrementRuleCounter(lead.ruleId, 'pdfsSent');
+          await FirestoreService.incrementRuleCounter(lead.ruleId, 'groupsJoined');
+          console.log(`[AutoSync] Funnel completed for @${lead.username || lead.igScopedUserId}!`);
+        } catch (err: any) {
+          console.error(`[AutoSync] Failed to deliver PDF:`, err?.response?.data || err.message);
+        }
+      }
+
+      // Handle Step 2 -> Step 3 (Backwards-compatibility: Deliver PDF for any leads still in whatsapp_sent)
+      else if (lead.stage === 'whatsapp_sent') {
+        const step3Buttons: Array<{ type: 'web_url' | 'postback'; title: string; url?: string; payload?: string }> = [];
+        if (rule.step3.driveLink) {
+          step3Buttons.push({
+            type: 'web_url',
+            title: 'Download PDF 📥',
+            url: rule.step3.driveLink,
+          });
+        }
+
+        try {
+          await MetaGraphService.sendButtonsMessage(
+            account.igUserId,
+            lead.igScopedUserId,
+            rule.step3.text,
+            step3Buttons,
+            accessToken
+          );
+
+          await doc.ref.update({
+            stage: 'completed',
+            'timestamps.completedAt': admin.firestore.FieldValue.serverTimestamp(),
+          });
+
+          await FirestoreService.incrementRuleCounter(lead.ruleId, 'groupsJoined');
+          await FirestoreService.incrementRuleCounter(lead.ruleId, 'pdfsSent');
+          console.log(`[AutoSync] Catchup: Step 3 PDF delivered to @${lead.username || lead.igScopedUserId}!`);
+        } catch (err: any) {
+          console.error(`[AutoSync] Failed to deliver Step 3 catchup:`, err?.response?.data || err.message);
         }
       }
     }
