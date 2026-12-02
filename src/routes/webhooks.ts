@@ -1,6 +1,7 @@
 import { Router, Request, Response } from 'express';
 import crypto from 'crypto';
 import { commentQueue, buttonQueue } from '../queues/queue';
+import { logActivity } from '../services/activityLog';
 
 export const webhookRouter = Router();
 
@@ -86,6 +87,13 @@ webhookRouter.post('/instagram', async (req: Request, res: Response) => {
               commenterUsername: value.from?.username,
             });
             console.log(`[Webhook] Queued comment ${value.id} for processing.`);
+            await logActivity({
+              tenantId: 'global',
+              level: 'info',
+              category: 'webhook',
+              message: `Received comment from @${value.from?.username || 'user'}: "${value.text}"`,
+              meta: { commentId: value.id, mediaId: value.media.id },
+            });
           }
         } else if (change.field === 'messages') {
           // Some Instagram API setups deliver messaging under changes
