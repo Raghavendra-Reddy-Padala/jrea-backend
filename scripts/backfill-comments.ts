@@ -165,6 +165,7 @@ async function main() {
         };
 
         await FirestoreService.saveLead(lead);
+        await FirestoreService.markCommentProcessed(commentId);
         await FirestoreService.incrementRuleCounter(rule.id, 'commentsMatched');
         processedCount++;
 

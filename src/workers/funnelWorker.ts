@@ -51,16 +51,25 @@ export const commentWorker = new Worker(
   async (job: Job) => {
     const { igAccountId, commentId, mediaId, commentText, commenterId, commenterUsername } = job.data;
 
-    // Deduplication check
-    const alreadyProcessed = await FirestoreService.isCommentProcessed(commentId);
-    if (alreadyProcessed) {
-      console.log(`[Dedupe] Comment ${commentId} already processed. Skipping.`);
+    // Skip self-comments FIRST before touching dedupe/DB
+    if (commenterId && (commenterId === igAccountId)) {
+      console.log(`[Comment Worker] Skipping self-comment by account owner: ${commenterId}`);
       return;
     }
 
-    // Skip self-comments
-    if (commenterId && (commenterId === igAccountId)) {
-      console.log(`[Comment Worker] Skipping self-comment by account owner: ${commenterId}`);
+    // Short Redis in-flight lock so simultaneous duplicate webhooks don't double-send
+    try {
+      const locked = await redisConnection.set(`lock_comment:${commentId}`, '1', 'EX', 30, 'NX');
+      if (!locked) {
+        console.log(`[Dedupe] Comment ${commentId} is currently being processed. Skipping duplicate.`);
+        return;
+      }
+    } catch (_lockErr) {}
+
+    // Read-only deduplication check (only permanently marked AFTER a DM is actually sent)
+    const alreadyProcessed = await FirestoreService.isCommentProcessed(commentId);
+    if (alreadyProcessed) {
+      console.log(`[Dedupe] Comment ${commentId} already processed. Skipping.`);
       return;
     }
 
@@ -157,7 +166,7 @@ export const commentWorker = new Worker(
         const lead: Lead = {
           tenantId: rule.tenantId,
           ruleId: rule.id,
-          igScopedUserId: commenterId,
+          igScopedUserId: commenterId || '',
           username: commenterUsername || '',
           commentId,
           commentText,
@@ -170,6 +179,7 @@ export const commentWorker = new Worker(
         };
 
         const savedLeadId = await FirestoreService.saveLead(lead);
+        await FirestoreService.markCommentProcessed(commentId);
         trackActiveLead({ ...lead, id: savedLeadId });
         await FirestoreService.incrementRuleCounter(rule.id, 'commentsMatched');
 
@@ -183,6 +193,9 @@ export const commentWorker = new Worker(
       } catch (err: any) {
         const metaMsg = err?.response?.data?.error?.message || err.message;
         const subcode = err?.response?.data?.error?.error_subcode;
+        if (subcode === 2534023 || (metaMsg && metaMsg.includes('already has a reply'))) {
+          await FirestoreService.markCommentProcessed(commentId);
+        }
         console.error('[Private Reply Error]', err?.response?.data || err.message);
         await FirestoreService.logError(
           rule.tenantId,

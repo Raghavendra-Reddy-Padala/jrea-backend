@@ -87,13 +87,15 @@ webhookRouter.post('/instagram', async (req: Request, res: Response) => {
               commenterUsername: value.from?.username,
             });
             console.log(`[Webhook] Queued comment ${value.id} for processing.`);
-            await logActivity({
-              tenantId: 'global',
-              level: 'info',
-              category: 'webhook',
-              message: `Received comment from @${value.from?.username || 'user'}: "${value.text}"`,
-              meta: { commentId: value.id, mediaId: value.media.id },
-            });
+            if (value.from?.id !== igAccountId) {
+              await logActivity({
+                tenantId: 'global',
+                level: 'info',
+                category: 'webhook',
+                message: `Received comment from @${value.from?.username || 'user'}: "${value.text}"`,
+                meta: { commentId: value.id, mediaId: value.media.id },
+              });
+            }
           }
         } else if (change.field === 'messages') {
           // Some Instagram API setups deliver messaging under changes

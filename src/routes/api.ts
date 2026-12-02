@@ -314,6 +314,7 @@ apiRouter.post('/rules', async (req: AuthRequest, res: Response) => {
 
   const ref = await db.collection('rules').add(ruleData);
   FirestoreService.invalidateRuleCache();
+  syncRecentComments().catch(() => {});
   return res.status(201).json({ id: ref.id, ...ruleData });
 });
 
@@ -336,6 +337,7 @@ apiRouter.patch('/rules/:id', async (req: AuthRequest, res: Response) => {
 
   await ruleRef.update(updates);
   FirestoreService.invalidateRuleCache();
+  syncRecentComments().catch(() => {});
   const updatedSnap = await ruleRef.get();
   return res.json({ id: updatedSnap.id, ...updatedSnap.data() });
 });

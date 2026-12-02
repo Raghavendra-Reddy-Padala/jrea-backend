@@ -214,14 +214,19 @@ export const FirestoreService = {
       return true;
     }
 
-    await ref.set({
-      processedAt: admin.firestore.FieldValue.serverTimestamp(),
-    });
+    return false;
+  },
+
+  async markCommentProcessed(commentId: string): Promise<void> {
     processedCommentsMemCache.add(commentId);
     try {
       await redisConnection.set(`processed_comment:${commentId}`, '1', 'EX', 14 * 24 * 3600);
     } catch (_e) {}
-    return false;
+    try {
+      await db.collection('processedComments').doc(commentId).set({
+        processedAt: admin.firestore.FieldValue.serverTimestamp(),
+      });
+    } catch (_e) {}
   },
 
   // Rules
